@@ -3,8 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Verificador Automático de Etiquetas</title>
-  <script src="https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js"></script>
+  <title>Verificador de Etiquetas por Texto/Números</title>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
     :root {
@@ -33,20 +32,22 @@
     .btn:active { opacity: 0.85; }
     .btn-primary { background: var(--primary); color: white; font-size: 1.1rem; }
     .btn-outline { background: transparent; border: 1px solid var(--primary); color: var(--primary); padding: 10px; }
-    .btn-success { background: var(--success); color: #064e3b; }
-    .btn-danger { background: var(--danger); color: white; }
     .btn-warning { background: var(--warning); color: #451a03; }
 
-    .scanner-input-group { display: flex; gap: 8px; margin-top: 10px; }
-    .scanner-input-group input {
-      flex: 1; padding: 11px; border-radius: 8px; border: 1px solid #475569;
-      background: #0f172a; color: white; font-size: 1rem; font-weight: bold;
+    .input-row { display: grid; grid-template-columns: 1.3fr 1fr; gap: 8px; margin-top: 10px; }
+    .field-box { display: flex; flex-direction: column; gap: 4px; }
+    .field-box label { font-size: 0.75rem; color: var(--muted); }
+    .field-box input {
+      width: 100%; padding: 11px; border-radius: 8px; border: 1px solid #475569;
+      background: #0f172a; color: white; font-size: 1.05rem; font-weight: bold;
     }
-    .scanner-input-group button { width: auto; padding: 0 16px; }
 
     #preview-img {
       max-width: 100%; max-height: 150px; display: none; margin: 10px auto 0;
       border-radius: 8px; border: 1px solid #475569;
+    }
+    #ocr-status {
+      font-size: 0.82rem; color: #93c5fd; margin-top: 8px; text-align: center; min-height: 18px;
     }
 
     #product-card { display: none; border: 2px solid #38bdf8; }
@@ -62,11 +63,6 @@
     }
     .price-label { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; }
     .price-value { font-size: 1.9rem; font-weight: 900; color: #38bdf8; margin-top: 4px; }
-    .price-box input {
-      width: 100%; margin-top: 6px; padding: 8px; text-align: center;
-      font-size: 1.3rem; font-weight: 900; border-radius: 8px;
-      border: 1px solid #475569; background: #1e293b; color: #fbbf24;
-    }
 
     .error-list { max-height: 220px; overflow-y: auto; margin-top: 10px; }
     .error-item {
@@ -96,7 +92,7 @@
     }
     .alert-icon { font-size: 4.5rem; line-height: 1; margin-bottom: 12px; }
     .alert-title { font-size: 2.1rem; font-weight: 900; letter-spacing: 0.5px; margin-bottom: 10px; }
-    .alert-detail { font-size: 1.15rem; font-weight: 600; margin-bottom: 22px; max-width: 420px; }
+    .alert-detail { font-size: 1.15rem; font-weight: 600; margin-bottom: 22px; max-width: 420px; white-space: pre-line; }
     .alert-btn {
       background: #ffffff; color: #0f172a; border: none; border-radius: 12px;
       padding: 14px 28px; font-size: 1.1rem; font-weight: 900; cursor: pointer;
@@ -113,7 +109,7 @@
     <button type="button" class="alert-btn" onclick="closeBigAlert()">CONTINUAR</button>
   </div>
 
-  <h1>🔍 Verificador Automático de Etiquetas</h1>
+  <h1>🔍 Verificador de Etiquetas (Código + Precio)</h1>
 
   <!-- 1. Carga XML -->
   <div class="card">
@@ -129,40 +125,48 @@
     </div>
   </div>
 
-  <!-- 2. Escáner con Cámara Nativa + Código/Precio -->
+  <!-- 2. Foto de Etiqueta + Lectura Numérica -->
   <div class="card">
     <button type="button" class="btn btn-primary" onclick="document.getElementById('cam-capture').click()">
       📷 Tomar Foto a la Etiqueta
     </button>
     <input type="file" id="cam-capture" accept="image/*" capture="environment" style="display:none;">
     <img id="preview-img" alt="Vista previa">
+    <div id="ocr-status"></div>
 
-    <div class="scanner-input-group">
-      <input type="text" id="barcode-input" placeholder="Código de barras..." inputmode="numeric">
-      <input type="number" step="0.01" id="manual-tag-price" placeholder="Precio etiqueta" style="max-width: 135px;">
-      <button type="button" class="btn btn-primary" onclick="runManualCheck()">Verificar</button>
+    <div class="input-row">
+      <div class="field-box">
+        <label for="code-input">Código numérico en etiqueta</label>
+        <input type="text" id="code-input" placeholder="Ej: 2275841" inputmode="numeric">
+      </div>
+      <div class="field-box">
+        <label for="tag-price-input">Precio en etiqueta</label>
+        <input type="number" step="0.01" id="tag-price-input" placeholder="Ej: 12.50">
+      </div>
+    </div>
+
+    <div style="margin-top: 10px;">
+      <button type="button" class="btn btn-primary" onclick="checkCodeAndPrice()">
+        🔎 Buscar y Comparar Ahora
+      </button>
     </div>
   </div>
 
-  <!-- 3. Resultado y Comparación -->
+  <!-- 3. Ficha de Comparación -->
   <div id="product-card" class="card">
     <div class="prod-title" id="p-desc">Producto</div>
     <div class="prod-meta" id="p-meta">Cód: 0000</div>
 
     <div class="compare-grid">
       <div class="price-box">
-        <div class="price-label">Precio Sistema (XML)</div>
-        <div class="price-value" id="p-price">$0.00</div>
+        <div class="price-label">Precio en Lista (XML)</div>
+        <div class="price-value" id="p-sys-price">$0.00</div>
       </div>
       <div class="price-box">
-        <div class="price-label">Precio Etiqueta</div>
-        <input type="number" step="0.01" id="detected-tag-price" placeholder="0.00">
+        <div class="price-label">Precio en Etiqueta</div>
+        <div class="price-value" id="p-tag-price" style="color: #fbbf24;">$0.00</div>
       </div>
     </div>
-
-    <button type="button" class="btn btn-primary" onclick="recheckCurrentProduct()">
-      🔄 Comparar Precio de Etiqueta Ahora
-    </button>
   </div>
 
   <!-- 4. Reporte -->
@@ -299,130 +303,131 @@
     if (count > 0) { badge.textContent = 'Listo'; badge.className = 'badge ok'; }
   }
 
-  // Extraer precio probable desde texto OCR de etiqueta
-  function extractPriceFromText(text) {
-    if (!text) return null;
-    const normalized = text.replace(/,/g, '.');
-    const matches = normalized.match(/\b\d{1,4}\.\d{2}\b/g);
-    if (!matches || matches.length === 0) return null;
-    const nums = matches.map(Number).filter(n => n > 0 && n < 10000);
-    return nums.length > 0 ? nums[nums.length - 1] : null;
+  // Extraer código numérico (que exista en el catálogo) y precio desde texto OCR de etiqueta
+  function parseLabelText(rawText) {
+    const clean = (rawText || '').replace(/,/g, '.');
+
+    // Buscar posibles precios (números con 2 decimales o montos típicos)
+    const decimalMatches = clean.match(/\b\d{1,4}\.\d{2}\b/g) || [];
+    let foundPrice = null;
+    if (decimalMatches.length > 0) {
+      const nums = decimalMatches.map(Number).filter(n => n > 0 && n < 10000);
+      if (nums.length > 0) foundPrice = nums[nums.length - 1];
+    }
+
+    // Buscar secuencias numéricas de 4 a 18 dígitos para el código del producto
+    const numberTokens = clean.match(/\b\d{4,18}\b/g) || [];
+    let foundCode = null;
+
+    for (const tok of numberTokens) {
+      const noZeros = tok.replace(/^0+/, '');
+      if (catalog[tok] || catalog[noZeros]) {
+        foundCode = tok;
+        break;
+      }
+    }
+
+    // Si ninguno estaba indexado aún o el catálogo está vacío, tomar el primer número largo que no sea el precio
+    if (!foundCode && numberTokens.length > 0) {
+      foundCode = numberTokens[0];
+    }
+
+    return { code: foundCode, price: foundPrice };
   }
 
-  // 2. Foto con cámara nativa -> Código de barras + Precio OCR
+  // 2. Foto con cámara nativa -> OCR de código numérico y precio
   document.getElementById('cam-capture').addEventListener('change', async function(e) {
     const file = e.target.files[0];
     if (!file) return;
+
+    const statusEl = document.getElementById('ocr-status');
+    statusEl.textContent = '⏳ Leyendo números de la etiqueta...';
 
     const img = document.getElementById('preview-img');
     img.src = URL.createObjectURL(file);
     img.style.display = 'block';
 
     img.onload = async () => {
-      let detectedCode = null;
-      let detectedPrice = null;
-
-      if ('BarcodeDetector' in window) {
-        try {
-          const detector = new BarcodeDetector();
-          const codes = await detector.detect(img);
-          if (codes.length > 0) detectedCode = codes[0].rawValue;
-        } catch (err) {}
-      }
-
-      if (!detectedCode && typeof ZXing !== 'undefined') {
-        try {
-          const codeReader = new ZXing.BrowserMultiFormatReader();
-          const result = await codeReader.decodeFromImageElement(img);
-          if (result) detectedCode = result.getText();
-        } catch (err) {}
-      }
+      let ocrText = '';
 
       if (typeof Tesseract !== 'undefined') {
         try {
           const worker = await Tesseract.createWorker('eng');
           const ret = await worker.recognize(img);
-          detectedPrice = extractPriceFromText(ret.data.text);
+          ocrText = ret.data.text || '';
           await worker.terminate();
-        } catch (err) {}
+        } catch (err) {
+          statusEl.textContent = '⚠️ Error al leer texto de la foto.';
+        }
       }
 
-      if (detectedCode) {
-        document.getElementById('barcode-input').value = detectedCode;
-        evaluateProduct(detectedCode, detectedPrice);
-      } else {
-        showBigAlert(
-          false,
-          'CÓDIGO NO LEGIBLE',
-          'No se detectó el código de barras en la foto. Escríbelo y toca Verificar.',
-          0
-        );
+      const parsed = parseLabelText(ocrText);
+
+      if (parsed.code) {
+        document.getElementById('code-input').value = parsed.code;
+      }
+      if (parsed.price !== null && !isNaN(parsed.price)) {
+        document.getElementById('tag-price-input').value = parsed.price.toFixed(2);
+      }
+
+      statusEl.textContent = parsed.code
+        ? `Detectado código: ${parsed.code}${parsed.price !== null ? ' | Precio: $' + parsed.price.toFixed(2) : ''}`
+        : 'No se reconoció el código claramente; puedes escribirlo y tocar Buscar y Comparar.';
+
+      if (parsed.code) {
+        checkCodeAndPrice();
       }
       e.target.value = '';
     };
   });
 
-  function runManualCheck() {
-    const code = document.getElementById('barcode-input').value.trim();
-    const manualPriceRaw = document.getElementById('manual-tag-price').value.trim();
-    const manualPrice = manualPriceRaw !== '' ? parseFloat(manualPriceRaw) : null;
-    if (!code) return;
-    evaluateProduct(code, manualPrice);
-  }
+  function checkCodeAndPrice() {
+    const rawCode = document.getElementById('code-input').value.trim();
+    const rawPrice = document.getElementById('tag-price-input').value.trim();
+    const card = document.getElementById('product-card');
 
-  function evaluateProduct(rawCode, tagPrice) {
+    if (!rawCode) {
+      showBigAlert(false, 'FALTA CÓDIGO', 'Ingresa o toma foto al código numérico de la etiqueta.', 0);
+      return;
+    }
+
     const cleanCode = rawCode.trim();
     const noZerosCode = cleanCode.replace(/^0+/, '');
     const prod = catalog[cleanCode] || catalog[noZerosCode];
-    const card = document.getElementById('product-card');
 
     if (!prod) {
       card.style.display = 'none';
-      showBigAlert(false, 'NO ENCONTRADO', `El código ${cleanCode} no existe en el XML.`, 0);
+      showBigAlert(false, 'NO ENCONTRADO EN LISTA', `El código ${cleanCode} no aparece en el XML cargado.`, 0);
       return;
     }
 
     currentProduct = { ...prod, scannedCode: cleanCode };
-    const systemPrice = parseFloat(prod.pvp);
+    const sysPrice = parseFloat(prod.pvp);
+    const tagPrice = parseFloat(rawPrice);
 
     document.getElementById('p-desc').textContent = prod.maktx;
-    document.getElementById('p-meta').innerHTML = `Cód: <b>${cleanCode}</b> | SAP: <b>${prod.matnr}</b><br>Ref: ${prod.idnlf}`;
-    document.getElementById('p-price').textContent = `${prod.waers} ${systemPrice.toFixed(2)}`;
-    document.getElementById('detected-tag-price').value = tagPrice !== null && !isNaN(tagPrice) ? tagPrice.toFixed(2) : '';
+    document.getElementById('p-meta').innerHTML = `Cód. Etiqueta: <b>${cleanCode}</b> | SAP: <b>${prod.matnr}</b><br>Ref: ${prod.idnlf}`;
+    document.getElementById('p-sys-price').textContent = `${prod.waers} ${sysPrice.toFixed(2)}`;
+    document.getElementById('p-tag-price').textContent = !isNaN(tagPrice) ? `${prod.waers} ${tagPrice.toFixed(2)}` : '---';
     card.style.display = 'block';
 
-    if (tagPrice === null || isNaN(tagPrice)) {
+    if (isNaN(tagPrice)) {
       showBigAlert(
         false,
         'FALTA PRECIO DE ETIQUETA',
-        `Precio en sistema: ${prod.waers} ${systemPrice.toFixed(2)}. Escribe el precio de la etiqueta para comparar.`,
+        `Precio en lista: ${prod.waers} ${sysPrice.toFixed(2)}. Escribe el precio de la etiqueta para comparar.`,
         0
       );
       return;
     }
 
-    compareAndAlert(systemPrice, tagPrice, prod.waers);
-  }
-
-  function recheckCurrentProduct() {
-    if (!currentProduct) return;
-    const rawVal = document.getElementById('detected-tag-price').value.trim();
-    const tagPrice = parseFloat(rawVal);
-    if (isNaN(tagPrice)) {
-      showBigAlert(false, 'PRECIO VACÍO', 'Ingresa un número válido para el precio de la etiqueta.', 0);
-      return;
-    }
-    compareAndAlert(parseFloat(currentProduct.pvp), tagPrice, currentProduct.waers);
-  }
-
-  function compareAndAlert(systemPrice, tagPrice, currency) {
-    const isMatch = Math.abs(systemPrice - tagPrice) <= 0.01;
+    const isMatch = Math.abs(sysPrice - tagPrice) <= 0.01;
 
     if (isMatch) {
       showBigAlert(
         true,
         'PRECIO CORRECTO',
-        `${currentProduct.maktx}\nSistema: ${currency} ${systemPrice.toFixed(2)} = Etiqueta: ${currency} ${tagPrice.toFixed(2)}`,
+        `${prod.maktx}\nLista: ${prod.waers} ${sysPrice.toFixed(2)}  =  Etiqueta: ${prod.waers} ${tagPrice.toFixed(2)}`,
         1800
       );
     } else {
@@ -430,7 +435,7 @@
       showBigAlert(
         false,
         'PRECIO ERRADO',
-        `${currentProduct.maktx}\nSistema: ${currency} ${systemPrice.toFixed(2)}  |  Etiqueta: ${currency} ${tagPrice.toFixed(2)}\nAgregado a la lista de errados.`,
+        `${prod.maktx}\nLista: ${prod.waers} ${sysPrice.toFixed(2)}  |  Etiqueta: ${prod.waers} ${tagPrice.toFixed(2)}\nAgregado a la lista de errados.`,
         0
       );
     }
