@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Auditoría de Precios - Etiquetas</title>
-  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
   <style>
     :root {
       --bg: #0f172a;
@@ -59,9 +59,17 @@
     }
     .scanner-input-group button { width: auto; padding: 0 18px; }
 
-    #reader {
-      width: 100%; border-radius: 8px; overflow: hidden; margin-top: 10px;
-      display: none; background: #000;
+    #reader-wrapper {
+      display: none; margin-top: 10px; border-radius: 8px; overflow: hidden;
+      background: #000; position: relative; min-height: 220px;
+    }
+    #reader { width: 100%; }
+    #native-video {
+      width: 100%; max-height: 280px; object-fit: cover; display: none;
+    }
+    #cam-debug {
+      font-size: 0.8rem; color: #fca5a5; margin-top: 8px; display: none;
+      background: rgba(239, 68, 68, 0.15); padding: 8px; border-radius: 6px;
     }
 
     #product-card { display: none; border: 2px solid #334155; }
@@ -108,7 +116,7 @@
   <!-- 1. Carga de Base de Datos XML -->
   <div class="card">
     <div class="status-bar">
-      <span>Base XML: <strong id="db-count">0 artículos</strong></span>
+      <span>Base XML: <strong id="db-count">0 registros</strong></span>
       <span id="db-status" class="badge">Sin cargar</span>
     </div>
     <div style="margin-top: 10px;">
@@ -122,10 +130,15 @@
   <!-- 2. Escáner (Cámara + Lector Físico) -->
   <div class="card">
     <button type="button" id="btn-camera" class="btn btn-primary" onclick="toggleCamera()">📷 Activar Cámara</button>
-    <div id="reader"></div>
+    <div id="cam-debug"></div>
+
+    <div id="reader-wrapper">
+      <div id="reader"></div>
+      <video id="native-video" playsinline muted></video>
+    </div>
 
     <div class="scanner-input-group">
-      <input type="text" id="barcode-input" placeholder="Escanear o escribir código..." inputmode="numeric" autofocus>
+      <input type="text" id="barcode-input" placeholder="Escanear o escribir código..." inputmode="numeric">
       <button type="button" class="btn btn-primary" onclick="manualSearch()">Buscar</button>
     </div>
   </div>
@@ -172,6 +185,8 @@
   let errorList = JSON.parse(localStorage.getItem('audit_errors') || '[]');
   let html5QrCode = null;
   let cameraActive = false;
+  let nativeStream = null;
+  let nativeScanTimer = null;
 
   window.onload = () => {
     const savedCatalog = localStorage.getItem('audit_catalog');
@@ -183,13 +198,23 @@
       updateDbStatus(uniqueIds.size);
     }
     renderErrors();
-    focusInput();
   };
 
   function focusInput() {
     const inp = document.getElementById('barcode-input');
     inp.value = '';
-    inp.focus();
+    if (!cameraActive) inp.focus();
+  }
+
+  function showCamDebug(msg) {
+    const box = document.getElementById('cam-debug');
+    if (!msg) {
+      box.style.display = 'none';
+      box.textContent = '';
+    } else {
+      box.style.display = 'block';
+      box.textContent = msg;
+    }
   }
 
   function playBeep(type) {
@@ -253,195 +278,4 @@
 
         if (ean11) catalog[ean11] = prodObj;
         if (matnr) catalog[matnr] = prodObj;
-        if (matnrShort) catalog[matnrShort] = prodObj;
-
-        uniqueRows.add(`${matnrShort}|${ean11}|${pvp}`);
-      }
-
-      try {
-        localStorage.setItem('audit_catalog', JSON.stringify(catalog));
-      } catch (err) {
-        console.warn("Catálogo mantenido en memoria para esta sesión.");
-      }
-
-      updateDbStatus(uniqueRows.size);
-      showToast(`✅ Catálogo cargado: ${uniqueRows.size} registros`, '#10b981');
-      e.target.value = '';
-      focusInput();
-    };
-    reader.readAsText(file, "UTF-8");
-  });
-
-  function updateDbStatus(count) {
-    document.getElementById('db-count').textContent = `${count} registros`;
-    const badge = document.getElementById('db-status');
-    if (count > 0) {
-      badge.textContent = 'Listo';
-      badge.className = 'badge ok';
-    }
-  }
-
-  document.getElementById('barcode-input').addEventListener('keypress', function(e) {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      manualSearch();
-    }
-  });
-
-  function manualSearch() {
-    const code = document.getElementById('barcode-input').value.trim();
-    if (code) processCode(code);
-  }
-
-  function processCode(rawCode) {
-    const cleanCode = rawCode.trim();
-    const noZerosCode = cleanCode.replace(/^0+/, '');
-
-    const prod = catalog[cleanCode] || catalog[noZerosCode];
-    const card = document.getElementById('product-card');
-    document.getElementById('wrong-price-box').style.display = 'none';
-    document.getElementById('physical-price').value = '';
-
-    if (!prod) {
-      playBeep('err');
-      showToast(`⚠️ Código NO encontrado: ${cleanCode}`, '#ef4444');
-      card.style.display = 'none';
-      focusInput();
-      return;
-    }
-
-    currentProduct = { ...prod, scannedCode: cleanCode };
-    document.getElementById('p-desc').textContent = prod.maktx;
-    document.getElementById('p-meta').innerHTML = `Cód. Escaneado: <b>${cleanCode}</b> | SAP: <b>${prod.matnr}</b><br>Ref: ${prod.idnlf}`;
-    document.getElementById('p-price').textContent = `${prod.waers} ${parseFloat(prod.pvp).toFixed(2)}`;
-
-    card.style.display = 'block';
-    playBeep('ok');
-  }
-
-  function toggleCamera() {
-    const readerDiv = document.getElementById('reader');
-    const btn = document.getElementById('btn-camera');
-
-    if (cameraActive) {
-      html5QrCode.stop().then(() => {
-        readerDiv.style.display = 'none';
-        btn.textContent = '📷 Activar Cámara';
-        cameraActive = false;
-      });
-      return;
-    }
-
-    readerDiv.style.display = 'block';
-    btn.textContent = '⏹️ Detener Cámara';
-    cameraActive = true;
-
-    html5QrCode = new Html5QrCode("reader");
-    html5QrCode.start(
-      { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 250, height: 120 } },
-      (decodedText) => {
-        if (!currentProduct || currentProduct.scannedCode !== decodedText) {
-          processCode(decodedText);
-        }
-      },
-      () => {}
-    ).catch(() => {
-      alert("No se pudo iniciar la cámara. Ábrelo desde HTTPS (por ejemplo GitHub Pages) y concede permisos de cámara.");
-      readerDiv.style.display = 'none';
-      btn.textContent = '📷 Activar Cámara';
-      cameraActive = false;
-    });
-  }
-
-  function markCorrect() {
-    playBeep('ok');
-    showToast('✅ Precio Correcto verificado', '#10b981');
-    document.getElementById('product-card').style.display = 'none';
-    currentProduct = null;
-    focusInput();
-  }
-
-  function showWrongInput() {
-    playBeep('err');
-    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
-    const box = document.getElementById('wrong-price-box');
-    box.style.display = 'block';
-    document.getElementById('physical-price').focus();
-  }
-
-  function saveError() {
-    if (!currentProduct) return;
-    const physPrice = document.getElementById('physical-price').value.trim() || 'No indicado';
-
-    const record = {
-      fecha: new Date().toLocaleString('es-VE'),
-      codigo_escaneado: currentProduct.scannedCode,
-      material_sap: currentProduct.matnr,
-      referencia: currentProduct.idnlf,
-      descripcion: currentProduct.maktx,
-      precio_sistema: currentProduct.pvp,
-      precio_etiqueta: physPrice
-    };
-
-    errorList.unshift(record);
-    localStorage.setItem('audit_errors', JSON.stringify(errorList));
-    renderErrors();
-
-    showToast('🚨 Guardado en lista de errados', '#ef4444');
-    document.getElementById('product-card').style.display = 'none';
-    currentProduct = null;
-    focusInput();
-  }
-
-  function renderErrors() {
-    document.getElementById('err-count').textContent = errorList.length;
-    const listDiv = document.getElementById('error-list');
-    listDiv.innerHTML = errorList.map(item => `
-      <div class="error-item">
-        <strong>${item.codigo_escaneado} - ${item.descripcion}</strong>
-        Sistema: $${item.precio_sistema} | Etiqueta: $${item.precio_etiqueta} <br>
-        <span style="color:var(--muted); font-size:0.75rem;">Ref: ${item.referencia} • ${item.fecha}</span>
-      </div>
-    `).join('');
-  }
-
-  function clearErrors() {
-    if (confirm('¿Seguro que deseas borrar todo el listado de errores guardados?')) {
-      errorList = [];
-      localStorage.removeItem('audit_errors');
-      renderErrors();
-    }
-  }
-
-  function exportCSV() {
-    if (errorList.length === 0) {
-      alert('No hay etiquetas erradas registradas para exportar.');
-      return;
-    }
-
-    const headers = ['Fecha_Hora', 'Codigo_Escaneado', 'Material_SAP', 'Referencia', 'Descripcion', 'Precio_Sistema_USD', 'Precio_Etiqueta_Fisica'];
-    const rows = errorList.map(e => [
-      `"${e.fecha}"`,
-      `"${e.codigo_escaneado}"`,
-      `"${e.material_sap}"`,
-      `"${e.referencia}"`,
-      `"${e.descripcion.replace(/"/g, '""')}"`,
-      e.precio_sistema,
-      `"${e.precio_etiqueta}"`
-    ]);
-
-    const csvContent = "\uFEFF" + [headers.join(';'), ...rows.map(r => r.join(';'))].join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-
-    const link = document.createElement('a');
-    const fechaArchivo = new Date().toISOString().slice(0, 10);
-    link.href = url;
-    link.download = `Etiquetas_Erradas_${fechaArchivo}.csv`;
-    link.click();
-    URL.revokeObjectURL(url);
-  }
-</script>
-</body>
-</html>
+        if (matnrShort) catalog
