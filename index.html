@@ -92,21 +92,29 @@
     }
     .alert-icon { font-size: 4.5rem; line-height: 1; margin-bottom: 12px; }
     .alert-title { font-size: 2.1rem; font-weight: 900; letter-spacing: 0.5px; margin-bottom: 10px; }
-    .alert-detail { font-size: 1.15rem; font-weight: 600; margin-bottom: 22px; max-width: 420px; white-space: pre-line; }
+    .alert-detail { font-size: 1.15rem; font-weight: 600; margin-bottom: 18px; max-width: 420px; white-space: pre-line; }
+    .alert-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
     .alert-btn {
       background: #ffffff; color: #0f172a; border: none; border-radius: 12px;
-      padding: 14px 28px; font-size: 1.1rem; font-weight: 900; cursor: pointer;
+      padding: 13px 22px; font-size: 1rem; font-weight: 900; cursor: pointer;
+    }
+    .alert-btn-secondary {
+      background: #0f172a; color: #ffffff; border: 2px solid #ffffff; border-radius: 12px;
+      padding: 13px 20px; font-size: 1rem; font-weight: 800; cursor: pointer;
     }
   </style>
 </head>
 <body>
 
   <!-- Alerta Notoria a Pantalla Completa -->
-  <div id="big-alert" onclick="closeBigAlert()">
+  <div id="big-alert">
     <div class="alert-icon" id="alert-icon">✅</div>
     <div class="alert-title" id="alert-title">PRECIO CORRECTO</div>
     <div class="alert-detail" id="alert-detail">Sistema: $10.00 | Etiqueta: $10.00</div>
-    <button type="button" class="alert-btn" onclick="closeBigAlert()">CONTINUAR</button>
+    <div class="alert-actions">
+      <button type="button" id="alert-fix-btn" class="alert-btn-secondary" style="display:none;" onclick="fixPriceFromAlert()">✏️ CORREGIR PRECIO LEÍDO</button>
+      <button type="button" class="alert-btn" onclick="closeBigAlert()">CONTINUAR</button>
+    </div>
   </div>
 
   <h1>🔍 Verificador Automático de Etiquetas</h1>
@@ -136,11 +144,11 @@
 
     <div class="input-row">
       <div class="field-box">
-        <label for="code-input">Código numérico (manual)</label>
+        <label for="code-input">Código numérico</label>
         <input type="text" id="code-input" placeholder="Ej: 2275841" inputmode="numeric">
       </div>
       <div class="field-box">
-        <label for="tag-price-input">Precio etiqueta (manual)</label>
+        <label for="tag-price-input">Precio etiqueta</label>
         <input type="number" step="0.01" id="tag-price-input" placeholder="Ej: 12.50">
       </div>
     </div>
@@ -182,6 +190,7 @@
 <script>
   let catalog = {};
   let currentProduct = null;
+  let lastErrorIndex = null;
   let errorList = JSON.parse(localStorage.getItem('audit_errors') || '[]');
   let alertTimeout = null;
 
@@ -221,13 +230,14 @@
     } catch (e) {}
   }
 
-  function showBigAlert(isOk, title, detail, autoCloseMs = 0) {
+  function showBigAlert(isOk, title, detail, autoCloseMs = 0, allowFixPrice = false) {
     clearTimeout(alertTimeout);
     const box = document.getElementById('big-alert');
     box.className = isOk ? 'alert-ok' : 'alert-err';
     document.getElementById('alert-icon').textContent = isOk ? '✅' : '🚨';
     document.getElementById('alert-title').textContent = title;
     document.getElementById('alert-detail').textContent = detail;
+    document.getElementById('alert-fix-btn').style.display = allowFixPrice ? 'inline-block' : 'none';
     box.style.display = 'flex';
 
     playAlertSound(isOk);
@@ -242,7 +252,22 @@
 
   function closeBigAlert() {
     clearTimeout(alertTimeout);
+    lastErrorIndex = null;
     document.getElementById('big-alert').style.display = 'none';
+  }
+
+  // Si el OCR leyó mal el precio y marcó error, permite corregirlo y reevaluar limpiando el error falso
+  function fixPriceFromAlert() {
+    const idxToRemove = lastErrorIndex;
+    closeBigAlert();
+    if (idxToRemove !== null && errorList[idxToRemove]) {
+      errorList.splice(idxToRemove, 1);
+      localStorage.setItem('audit_errors', JSON.stringify(errorList));
+      renderErrors();
+    }
+    const priceInp = document.getElementById('tag-price-input');
+    priceInp.focus();
+    priceInp.select();
   }
 
   // 1. Cargar XML
@@ -303,8 +328,41 @@
     if (count > 0) { badge.textContent = 'Listo'; badge.className = 'badge ok'; }
   }
 
-  // Extraer código y precio desde texto OCR
+  // Mejora de contraste y escala de grises en canvas para mejorar OCR en etiquetas
+  function buildEnhancedCanvas(img) {
+    const maxW = 1400;
+    const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
+    const w = Math.max(1, Math.round(img.naturalWidth * scale));
+    const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+    const contrast = 1.45;
+    const intercept = 128 * (1 - contrast);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+      let val = gray * contrast + intercept;
+      if (val < 0) val = 0;
+      if (val > 255) val = 255;
+      data[i] = val;
+      data[i + 1] = val;
+      data[i + 2] = val;
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+    return canvas;
+  }
+
+  // Extraer código y precio con mayor precisión
   function parseLabelText(rawText) {
+    const lines = (rawText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const clean = (rawText || '').replace(/,/g, '.');
     const tokens = clean.match(/\b\d+(?:\.\d{1,2})?\b/g) || [];
 
@@ -319,43 +377,58 @@
     }
 
     if (!foundCode) {
-      const longInt = tokens.find(t => !t.includes('.') && t.length >= 4);
+      const longInt = tokens.find(t => !t.includes('.') && t.length >= 5);
       if (longInt) foundCode = longInt;
     }
 
-    // Buscar precio: priorizar números decimales que no sean el código
+    // 1. Buscar en líneas que indiquen moneda o precio
     let foundPrice = null;
-    const candidates = tokens.filter(t => t !== foundCode);
+    for (const line of lines) {
+      const normLine = line.replace(/,/g, '.');
+      if (/(\$|\busd\b|\bpvp\b|\bprecio\b|\btotal\b)/i.test(normLine)) {
+        const lineNums = (normLine.match(/\b\d{1,4}(?:\.\d{1,2})?\b/g) || [])
+          .filter(n => n !== foundCode)
+          .map(Number)
+          .filter(n => n > 0 && n < 10000);
+        if (lineNums.length > 0) {
+          foundPrice = lineNums[lineNums.length - 1];
+          break;
+        }
+      }
+    }
 
-    const decimalCands = candidates
-      .filter(t => /\.\d{1,2}$/.test(t))
-      .map(Number)
-      .filter(n => n > 0 && n < 10000);
-
-    if (decimalCands.length > 0) {
-      foundPrice = decimalCands[decimalCands.length - 1];
-    } else {
-      // Si el OCR leyó el precio sin punto decimal (ej. "1250" para 12.50 o "15" para 15.00)
-      const intCands = candidates
-        .filter(t => /^\d{1,5}$/.test(t))
+    // 2. Si no hubo línea con moneda/etiqueta, buscar números con 2 decimales
+    if (foundPrice === null) {
+      const decimalCands = tokens
+        .filter(t => t !== foundCode && /\.\d{2}$/.test(t))
         .map(Number)
-        .filter(n => n > 0);
-      if (intCands.length > 0) {
-        const lastInt = intCands[intCands.length - 1];
-        foundPrice = lastInt >= 100 && !String(lastInt).includes('.') ? lastInt / 100 : lastInt;
+        .filter(n => n > 0 && n < 10000);
+      if (decimalCands.length > 0) {
+        foundPrice = decimalCands[decimalCands.length - 1];
+      }
+    }
+
+    // 3. Último recurso: números moderados que no sean el código
+    if (foundPrice === null) {
+      const fallbackNums = tokens
+        .filter(t => t !== foundCode && !t.includes('.') && t.length <= 4)
+        .map(Number)
+        .filter(n => n > 0 && n < 5000);
+      if (fallbackNums.length > 0) {
+        foundPrice = fallbackNums[fallbackNums.length - 1];
       }
     }
 
     return { code: foundCode, price: foundPrice };
   }
 
-  // 2. Foto con cámara -> OCR + Comparación inmediata automática
+  // 2. Foto con cámara -> Preprocesamiento + OCR + Comparación inmediata automática
   document.getElementById('cam-capture').addEventListener('change', async function(e) {
     const file = e.target.files[0];
     if (!file) return;
 
     const statusEl = document.getElementById('ocr-status');
-    statusEl.textContent = '⏳ Leyendo etiqueta y comparando...';
+    statusEl.textContent = '⏳ Mejorando imagen y leyendo etiqueta...';
 
     const img = document.getElementById('preview-img');
     img.src = URL.createObjectURL(file);
@@ -366,8 +439,12 @@
 
       if (typeof Tesseract !== 'undefined') {
         try {
+          const enhancedCanvas = buildEnhancedCanvas(img);
           const worker = await Tesseract.createWorker('eng');
-          const ret = await worker.recognize(img);
+          await worker.setParameters({
+            tessedit_char_whitelist: '0123456789.,$USDpvpreciosPVPRECIOS '
+          });
+          const ret = await worker.recognize(enhancedCanvas);
           ocrText = ret.data.text || '';
           await worker.terminate();
         } catch (err) {
@@ -382,10 +459,12 @@
       }
       if (parsed.price !== null && !isNaN(parsed.price)) {
         document.getElementById('tag-price-input').value = parsed.price.toFixed(2);
+      } else {
+        document.getElementById('tag-price-input').value = '';
       }
 
       statusEl.textContent = parsed.code
-        ? `Código: ${parsed.code}${parsed.price !== null ? ' | Precio leído: $' + parsed.price.toFixed(2) : ' | Precio no detectado'}`
+        ? `Código: ${parsed.code}${parsed.price !== null ? ' | Precio leído: $' + parsed.price.toFixed(2) : ' | Precio no claro'}`
         : 'No se pudo leer el código de la foto.';
 
       runCheck(true);
@@ -400,14 +479,13 @@
     if (e.key === 'Enter') { e.preventDefault(); runCheck(false); }
   });
 
-  // fromCamera = true -> determina automáticamente BIEN/MAL y agrega a errados sin intervención
   function runCheck(fromCamera) {
     const rawCode = document.getElementById('code-input').value.trim();
     const rawPrice = document.getElementById('tag-price-input').value.trim();
     const card = document.getElementById('product-card');
 
     if (!rawCode) {
-      showBigAlert(false, 'CÓDIGO NO DETECTADO', 'No se leyó un código en la etiqueta.', fromCamera ? 2500 : 0);
+      showBigAlert(false, 'CÓDIGO NO DETECTADO', 'No se leyó un código en la etiqueta.', fromCamera ? 2500 : 0, false);
       return;
     }
 
@@ -417,7 +495,7 @@
 
     if (!prod) {
       card.style.display = 'none';
-      showBigAlert(false, 'NO ENCONTRADO EN LISTA', `El código ${cleanCode} no está en el XML.`, fromCamera ? 2500 : 0);
+      showBigAlert(false, 'NO ENCONTRADO EN LISTA', `El código ${cleanCode} no está en el XML.`, fromCamera ? 2500 : 0, false);
       return;
     }
 
@@ -433,15 +511,17 @@
 
     if (isNaN(tagPrice)) {
       if (fromCamera) {
-        registerError('No leído en foto');
+        const errIdx = registerError('No leído en foto');
+        lastErrorIndex = errIdx;
         showBigAlert(
           false,
           'PRECIO NO LEGIBLE -> ERRADO',
-          `${prod.maktx}\nLista: ${prod.waers} ${sysPrice.toFixed(2)} | Etiqueta: No leído\nAgregado automáticamente a errados.`,
-          0
+          `${prod.maktx}\nLista: ${prod.waers} ${sysPrice.toFixed(2)} | Etiqueta: No leído\nAgregado a errados (puedes corregirlo si lo ves en la etiqueta).`,
+          0,
+          true
         );
       } else {
-        showBigAlert(false, 'FALTA PRECIO', `Escribe el precio de la etiqueta para comparar con ${prod.waers} ${sysPrice.toFixed(2)}.`, 0);
+        showBigAlert(false, 'FALTA PRECIO', `Escribe el precio de la etiqueta para comparar con ${prod.waers} ${sysPrice.toFixed(2)}.`, 0, false);
       }
       return;
     }
@@ -453,21 +533,24 @@
         true,
         'PRECIO CORRECTO',
         `${prod.maktx}\nLista: ${prod.waers} ${sysPrice.toFixed(2)}  =  Etiqueta: ${prod.waers} ${tagPrice.toFixed(2)}`,
-        1800
+        1800,
+        false
       );
     } else {
-      registerError(tagPrice.toFixed(2));
+      const errIdx = registerError(tagPrice.toFixed(2));
+      lastErrorIndex = fromCamera ? errIdx : null;
       showBigAlert(
         false,
         'PRECIO ERRADO',
         `${prod.maktx}\nLista: ${prod.waers} ${sysPrice.toFixed(2)}  |  Etiqueta: ${prod.waers} ${tagPrice.toFixed(2)}\nAgregado a la lista de errados.`,
-        0
+        0,
+        fromCamera
       );
     }
   }
 
   function registerError(physPrice) {
-    if (!currentProduct) return;
+    if (!currentProduct) return null;
     errorList.unshift({
       fecha: new Date().toLocaleString('es-VE'),
       codigo_escaneado: currentProduct.scannedCode,
@@ -479,6 +562,7 @@
     });
     localStorage.setItem('audit_errors', JSON.stringify(errorList));
     renderErrors();
+    return 0;
   }
 
   function renderErrors() {
