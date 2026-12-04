@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Verificador de Etiquetas por Texto/Números</title>
+  <title>Verificador Automático de Etiquetas</title>
   <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
   <style>
     :root {
@@ -55,7 +55,7 @@
     .prod-meta { font-size: 0.82rem; color: var(--muted); margin-bottom: 10px; line-height: 1.35; }
 
     .compare-grid {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px;
     }
     .price-box {
       background: #0f172a; padding: 12px; border-radius: 10px;
@@ -109,7 +109,7 @@
     <button type="button" class="alert-btn" onclick="closeBigAlert()">CONTINUAR</button>
   </div>
 
-  <h1>🔍 Verificador de Etiquetas (Código + Precio)</h1>
+  <h1>🔍 Verificador Automático de Etiquetas</h1>
 
   <!-- 1. Carga XML -->
   <div class="card">
@@ -125,10 +125,10 @@
     </div>
   </div>
 
-  <!-- 2. Foto de Etiqueta + Lectura Numérica -->
+  <!-- 2. Foto de Etiqueta (Automático) o Ingreso Manual -->
   <div class="card">
     <button type="button" class="btn btn-primary" onclick="document.getElementById('cam-capture').click()">
-      📷 Tomar Foto a la Etiqueta
+      📷 Tomar Foto (Comparación Automática)
     </button>
     <input type="file" id="cam-capture" accept="image/*" capture="environment" style="display:none;">
     <img id="preview-img" alt="Vista previa">
@@ -136,17 +136,17 @@
 
     <div class="input-row">
       <div class="field-box">
-        <label for="code-input">Código numérico en etiqueta</label>
+        <label for="code-input">Código numérico (manual)</label>
         <input type="text" id="code-input" placeholder="Ej: 2275841" inputmode="numeric">
       </div>
       <div class="field-box">
-        <label for="tag-price-input">Precio en etiqueta</label>
+        <label for="tag-price-input">Precio etiqueta (manual)</label>
         <input type="number" step="0.01" id="tag-price-input" placeholder="Ej: 12.50">
       </div>
     </div>
 
     <div style="margin-top: 10px;">
-      <button type="button" class="btn btn-primary" onclick="checkCodeAndPrice()">
+      <button type="button" class="btn btn-primary" onclick="runCheck(false)">
         🔎 Buscar y Comparar Ahora
       </button>
     </div>
@@ -303,45 +303,59 @@
     if (count > 0) { badge.textContent = 'Listo'; badge.className = 'badge ok'; }
   }
 
-  // Extraer código numérico (que exista en el catálogo) y precio desde texto OCR de etiqueta
+  // Extraer código y precio desde texto OCR
   function parseLabelText(rawText) {
     const clean = (rawText || '').replace(/,/g, '.');
+    const tokens = clean.match(/\b\d+(?:\.\d{1,2})?\b/g) || [];
 
-    // Buscar posibles precios (números con 2 decimales o montos típicos)
-    const decimalMatches = clean.match(/\b\d{1,4}\.\d{2}\b/g) || [];
-    let foundPrice = null;
-    if (decimalMatches.length > 0) {
-      const nums = decimalMatches.map(Number).filter(n => n > 0 && n < 10000);
-      if (nums.length > 0) foundPrice = nums[nums.length - 1];
-    }
-
-    // Buscar secuencias numéricas de 4 a 18 dígitos para el código del producto
-    const numberTokens = clean.match(/\b\d{4,18}\b/g) || [];
     let foundCode = null;
-
-    for (const tok of numberTokens) {
-      const noZeros = tok.replace(/^0+/, '');
-      if (catalog[tok] || catalog[noZeros]) {
+    for (const tok of tokens) {
+      const noDec = tok.split('.')[0];
+      const noZeros = noDec.replace(/^0+/, '');
+      if (catalog[tok] || catalog[noDec] || catalog[noZeros]) {
         foundCode = tok;
         break;
       }
     }
 
-    // Si ninguno estaba indexado aún o el catálogo está vacío, tomar el primer número largo que no sea el precio
-    if (!foundCode && numberTokens.length > 0) {
-      foundCode = numberTokens[0];
+    if (!foundCode) {
+      const longInt = tokens.find(t => !t.includes('.') && t.length >= 4);
+      if (longInt) foundCode = longInt;
+    }
+
+    // Buscar precio: priorizar números decimales que no sean el código
+    let foundPrice = null;
+    const candidates = tokens.filter(t => t !== foundCode);
+
+    const decimalCands = candidates
+      .filter(t => /\.\d{1,2}$/.test(t))
+      .map(Number)
+      .filter(n => n > 0 && n < 10000);
+
+    if (decimalCands.length > 0) {
+      foundPrice = decimalCands[decimalCands.length - 1];
+    } else {
+      // Si el OCR leyó el precio sin punto decimal (ej. "1250" para 12.50 o "15" para 15.00)
+      const intCands = candidates
+        .filter(t => /^\d{1,5}$/.test(t))
+        .map(Number)
+        .filter(n => n > 0);
+      if (intCands.length > 0) {
+        const lastInt = intCands[intCands.length - 1];
+        foundPrice = lastInt >= 100 && !String(lastInt).includes('.') ? lastInt / 100 : lastInt;
+      }
     }
 
     return { code: foundCode, price: foundPrice };
   }
 
-  // 2. Foto con cámara nativa -> OCR de código numérico y precio
+  // 2. Foto con cámara -> OCR + Comparación inmediata automática
   document.getElementById('cam-capture').addEventListener('change', async function(e) {
     const file = e.target.files[0];
     if (!file) return;
 
     const statusEl = document.getElementById('ocr-status');
-    statusEl.textContent = '⏳ Leyendo números de la etiqueta...';
+    statusEl.textContent = '⏳ Leyendo etiqueta y comparando...';
 
     const img = document.getElementById('preview-img');
     img.src = URL.createObjectURL(file);
@@ -357,7 +371,7 @@
           ocrText = ret.data.text || '';
           await worker.terminate();
         } catch (err) {
-          statusEl.textContent = '⚠️ Error al leer texto de la foto.';
+          statusEl.textContent = '⚠️ Error al leer texto de la etiqueta.';
         }
       }
 
@@ -371,23 +385,29 @@
       }
 
       statusEl.textContent = parsed.code
-        ? `Detectado código: ${parsed.code}${parsed.price !== null ? ' | Precio: $' + parsed.price.toFixed(2) : ''}`
-        : 'No se reconoció el código claramente; puedes escribirlo y tocar Buscar y Comparar.';
+        ? `Código: ${parsed.code}${parsed.price !== null ? ' | Precio leído: $' + parsed.price.toFixed(2) : ' | Precio no detectado'}`
+        : 'No se pudo leer el código de la foto.';
 
-      if (parsed.code) {
-        checkCodeAndPrice();
-      }
+      runCheck(true);
       e.target.value = '';
     };
   });
 
-  function checkCodeAndPrice() {
+  document.getElementById('code-input').addEventListener('keypress', function(e) {
+    if (e.key === 'Enter') { e.preventDefault(); runCheck(false); }
+  });
+  document.getElementById('tag-price-input').addEventListener('keypress', function(e) {
+    if (e.key === 'Enter') { e.preventDefault(); runCheck(false); }
+  });
+
+  // fromCamera = true -> determina automáticamente BIEN/MAL y agrega a errados sin intervención
+  function runCheck(fromCamera) {
     const rawCode = document.getElementById('code-input').value.trim();
     const rawPrice = document.getElementById('tag-price-input').value.trim();
     const card = document.getElementById('product-card');
 
     if (!rawCode) {
-      showBigAlert(false, 'FALTA CÓDIGO', 'Ingresa o toma foto al código numérico de la etiqueta.', 0);
+      showBigAlert(false, 'CÓDIGO NO DETECTADO', 'No se leyó un código en la etiqueta.', fromCamera ? 2500 : 0);
       return;
     }
 
@@ -397,27 +417,32 @@
 
     if (!prod) {
       card.style.display = 'none';
-      showBigAlert(false, 'NO ENCONTRADO EN LISTA', `El código ${cleanCode} no aparece en el XML cargado.`, 0);
+      showBigAlert(false, 'NO ENCONTRADO EN LISTA', `El código ${cleanCode} no está en el XML.`, fromCamera ? 2500 : 0);
       return;
     }
 
     currentProduct = { ...prod, scannedCode: cleanCode };
     const sysPrice = parseFloat(prod.pvp);
-    const tagPrice = parseFloat(rawPrice);
+    const tagPrice = rawPrice !== '' ? parseFloat(rawPrice) : NaN;
 
     document.getElementById('p-desc').textContent = prod.maktx;
-    document.getElementById('p-meta').innerHTML = `Cód. Etiqueta: <b>${cleanCode}</b> | SAP: <b>${prod.matnr}</b><br>Ref: ${prod.idnlf}`;
+    document.getElementById('p-meta').innerHTML = `Cód: <b>${cleanCode}</b> | SAP: <b>${prod.matnr}</b><br>Ref: ${prod.idnlf}`;
     document.getElementById('p-sys-price').textContent = `${prod.waers} ${sysPrice.toFixed(2)}`;
-    document.getElementById('p-tag-price').textContent = !isNaN(tagPrice) ? `${prod.waers} ${tagPrice.toFixed(2)}` : '---';
+    document.getElementById('p-tag-price').textContent = !isNaN(tagPrice) ? `${prod.waers} ${tagPrice.toFixed(2)}` : 'No leído';
     card.style.display = 'block';
 
     if (isNaN(tagPrice)) {
-      showBigAlert(
-        false,
-        'FALTA PRECIO DE ETIQUETA',
-        `Precio en lista: ${prod.waers} ${sysPrice.toFixed(2)}. Escribe el precio de la etiqueta para comparar.`,
-        0
-      );
+      if (fromCamera) {
+        registerError('No leído en foto');
+        showBigAlert(
+          false,
+          'PRECIO NO LEGIBLE -> ERRADO',
+          `${prod.maktx}\nLista: ${prod.waers} ${sysPrice.toFixed(2)} | Etiqueta: No leído\nAgregado automáticamente a errados.`,
+          0
+        );
+      } else {
+        showBigAlert(false, 'FALTA PRECIO', `Escribe el precio de la etiqueta para comparar con ${prod.waers} ${sysPrice.toFixed(2)}.`, 0);
+      }
       return;
     }
 
