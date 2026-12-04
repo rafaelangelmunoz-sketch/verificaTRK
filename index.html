@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Auditoría de Precios - Etiquetas</title>
+  <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --success: #10b981;
+      --danger: #ef4444;
+      --warning: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0; padding: 12px; background: var(--bg); color: var(--text);
+      display: flex; flex-direction: column; min-height: 100vh;
+    }
+    h1 { font-size: 1.2rem; margin: 0 0 10px 0; text-align: center; color: #38bdf8; }
+    .card {
+      background: var(--card); border-radius: 12px; padding: 14px;
+      margin-bottom: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+    }
+    .status-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 0.85rem; color: var(--muted);
+    }
+    .badge {
+      padding: 4px 8px; border-radius: 6px; font-weight: bold; font-size: 0.8rem;
+      background: #334155; color: #fff;
+    }
+    .badge.ok { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+
+    input[type="file"] { display: none; }
+    .btn {
+      width: 100%; padding: 12px; border: none; border-radius: 8px;
+      font-size: 1rem; font-weight: bold; cursor: pointer;
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+      transition: opacity 0.2s;
+    }
+    .btn:active { opacity: 0.8; }
+    .btn-primary { background: var(--primary); color: white; }
+    .btn-outline { background: transparent; border: 1px solid var(--primary); color: var(--primary); }
+    .btn-success { background: var(--success); color: #064e3b; font-size: 1.1rem; padding: 16px; }
+    .btn-danger { background: var(--danger); color: white; font-size: 1.1rem; padding: 16px; }
+    .btn-warning { background: var(--warning); color: #451a03; }
+
+    .scanner-input-group {
+      display: flex; gap: 8px; margin-top: 10px;
+    }
+    .scanner-input-group input {
+      flex: 1; padding: 12px; border-radius: 8px; border: 1px solid #475569;
+      background: #0f172a; color: white; font-size: 1.1rem; font-weight: bold;
+    }
+    .scanner-input-group button { width: auto; padding: 0 18px; }
+
+    #reader {
+      width: 100%; border-radius: 8px; overflow: hidden; margin-top: 10px;
+      display: none; background: #000;
+    }
+
+    #product-card { display: none; border: 2px solid #334155; }
+    .prod-title { font-size: 1.15rem; font-weight: bold; margin-bottom: 6px; }
+    .prod-meta { font-size: 0.85rem; color: var(--muted); margin-bottom: 12px; line-height: 1.4; }
+    .price-box {
+      background: #0f172a; padding: 16px; border-radius: 10px;
+      text-align: center; margin-bottom: 14px; border: 1px solid #334155;
+    }
+    .price-label { font-size: 0.85rem; color: var(--muted); text-transform: uppercase; }
+    .price-value { font-size: 2.6rem; font-weight: 900; color: #38bdf8; }
+
+    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+    #wrong-price-box {
+      display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid #334155;
+    }
+    #wrong-price-box input {
+      width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--danger);
+      background: #0f172a; color: white; font-size: 1.1rem; margin-bottom: 8px;
+    }
+
+    .error-list { max-height: 220px; overflow-y: auto; margin-top: 10px; }
+    .error-item {
+      background: #0f172a; padding: 10px; border-radius: 8px; margin-bottom: 8px;
+      border-left: 4px solid var(--danger); font-size: 0.85rem;
+    }
+    .error-item strong { color: #fca5a5; display: block; }
+
+    #toast {
+      position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
+      padding: 14px 24px; border-radius: 50px; font-weight: bold;
+      z-index: 9999; display: none; box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+      font-size: 1rem; text-align: center; width: 90%; max-width: 400px;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="toast"></div>
+
+  <h1>🔍 Verificador de Etiquetas</h1>
+
+  <!-- 1. Carga de Base de Datos XML -->
+  <div class="card">
+    <div class="status-bar">
+      <span>Base XML: <strong id="db-count">0 artículos</strong></span>
+      <span id="db-status" class="badge">Sin cargar</span>
+    </div>
+    <div style="margin-top: 10px;">
+      <button type="button" class="btn btn-outline" onclick="document.getElementById('xml-file').click()">
+        📂 Cargar archivo UNIV_TD2041.xml
+      </button>
+      <input type="file" id="xml-file" accept=".xml,text/xml,application/xml,*/*">
+    </div>
+  </div>
+
+  <!-- 2. Escáner (Cámara + Lector Físico) -->
+  <div class="card">
+    <button type="button" id="btn-camera" class="btn btn-primary" onclick="toggleCamera()">📷 Activar Cámara</button>
+    <div id="reader"></div>
+
+    <div class="scanner-input-group">
+      <input type="text" id="barcode-input" placeholder="Escanear o escribir código..." inputmode="numeric" autofocus>
+      <button type="button" class="btn btn-primary" onclick="manualSearch()">Buscar</button>
+    </div>
+  </div>
+
+  <!-- 3. Ficha de Verificación -->
+  <div id="product-card" class="card">
+    <div class="prod-title" id="p-desc">Nombre del producto</div>
+    <div class="prod-meta" id="p-meta">Cód: 0000 | Ref: XXX</div>
+
+    <div class="price-box">
+      <div class="price-label">Precio en Sistema (XML)</div>
+      <div class="price-value" id="p-price">$0.00</div>
+    </div>
+
+    <div class="action-grid">
+      <button type="button" class="btn btn-success" onclick="markCorrect()">✅ CORRECTO</button>
+      <button type="button" class="btn btn-danger" onclick="showWrongInput()">❌ ERRADO</button>
+    </div>
+
+    <div id="wrong-price-box">
+      <label for="physical-price" style="font-size: 0.85rem; color: #fca5a5; display:block; margin-bottom:4px;">
+        ¿Qué precio dice la etiqueta física? (Opcional)
+      </label>
+      <input type="number" step="0.01" id="physical-price" placeholder="Ej: 3.00">
+      <button type="button" class="btn btn-danger" onclick="saveError()">💾 Guardar en Lista de Errados</button>
+    </div>
+  </div>
+
+  <!-- 4. Reporte de Errores -->
+  <div class="card">
+    <div class="status-bar" style="margin-bottom: 10px;">
+      <span>Etiquetas Erradas: <strong id="err-count" style="color: #f87171;">0</strong></span>
+      <button type="button" onclick="clearErrors()" style="background:none; border:none; color:var(--muted); text-decoration:underline; cursor:pointer;">Limpiar</button>
+    </div>
+
+    <button type="button" class="btn btn-warning" onclick="exportCSV()">📥 Descargar Archivo de Errados (.CSV)</button>
+
+    <div class="error-list" id="error-list"></div>
+  </div>
+
+<script>
+  let catalog = {};
+  let currentProduct = null;
+  let errorList = JSON.parse(localStorage.getItem('audit_errors') || '[]');
+  let html5QrCode = null;
+  let cameraActive = false;
+
+  window.onload = () => {
+    const savedCatalog = localStorage.getItem('audit_catalog');
+    if (savedCatalog) {
+      catalog = JSON.parse(savedCatalog);
+      const uniqueIds = new Set(
+        Object.values(catalog).map(p => `${p.matnr}|${p.ean11}|${p.pvp}`)
+      );
+      updateDbStatus(uniqueIds.size);
+    }
+    renderErrors();
+    focusInput();
+  };
+
+  function focusInput() {
+    const inp = document.getElementById('barcode-input');
+    inp.value = '';
+    inp.focus();
+  }
+
+  function playBeep(type) {
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      if (type === 'ok') {
+        osc.frequency.value = 880;
+        osc.type = 'sine';
+        gain.gain.setValueAtTime(0.2, ctx.currentTime);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.15);
+      } else {
+        osc.frequency.value = 220;
+        osc.type = 'sawtooth';
+        gain.gain.setValueAtTime(0.3, ctx.currentTime);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.4);
+      }
+    } catch (e) {}
+  }
+
+  function showToast(msg, color) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.style.background = color;
+    t.style.color = '#fff';
+    t.style.display = 'block';
+    setTimeout(() => { t.style.display = 'none'; }, 2500);
+  }
+
+  document.getElementById('xml-file').addEventListener('change', function(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = function(event) {
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(event.target.result, "text/xml");
+      const items = xmlDoc.getElementsByTagName("item");
+
+      catalog = {};
+      let uniqueRows = new Set();
+
+      for (let i = 0; i < items.length; i++) {
+        const getVal = (tag) => items[i].getElementsByTagName(tag)[0]?.textContent.trim() || '';
+
+        const matnr = getVal('MATNR');
+        const matnrShort = matnr.replace(/^0+/, '');
+        const ean11 = getVal('EAN11');
+        const maktx = getVal('MAKTX');
+        const idnlf = getVal('IDNLF');
+        const pvp = getVal('PVP');
+        const waers = getVal('WAERS');
+
+        const prodObj = { matnr: matnrShort, ean11, maktx, idnlf, pvp, waers };
+
+        if (ean11) catalog[ean11] = prodObj;
+        if (matnr) catalog[matnr] = prodObj;
+        if (matnrShort) catalog[matnrShort] = prodObj;
+
+        uniqueRows.add(`${matnrShort}|${ean11}|${pvp}`);
+      }
+
+      try {
+        localStorage.setItem('audit_catalog', JSON.stringify(catalog));
+      } catch (err) {
+        console.warn("Catálogo mantenido en memoria para esta sesión.");
+      }
+
+      updateDbStatus(uniqueRows.size);
+      showToast(`✅ Catálogo cargado: ${uniqueRows.size} registros`, '#10b981');
+      e.target.value = '';
+      focusInput();
+    };
+    reader.readAsText(file, "UTF-8");
+  });
+
+  function updateDbStatus(count) {
+    document.getElementById('db-count').textContent = `${count} registros`;
+    const badge = document.getElementById('db-status');
+    if (count > 0) {
+      badge.textContent = 'Listo';
+      badge.className = 'badge ok';
+    }
+  }
+
+  document.getElementById('barcode-input').addEventListener('keypress', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      manualSearch();
+    }
+  });
+
+  function manualSearch() {
+    const code = document.getElementById('barcode-input').value.trim();
+    if (code) processCode(code);
+  }
+
+  function processCode(rawCode) {
+    const cleanCode = rawCode.trim();
+    const noZerosCode = cleanCode.replace(/^0+/, '');
+
+    const prod = catalog[cleanCode] || catalog[noZerosCode];
+    const card = document.getElementById('product-card');
+    document.getElementById('wrong-price-box').style.display = 'none';
+    document.getElementById('physical-price').value = '';
+
+    if (!prod) {
+      playBeep('err');
+      showToast(`⚠️ Código NO encontrado: ${cleanCode}`, '#ef4444');
+      card.style.display = 'none';
+      focusInput();
+      return;
+    }
+
+    currentProduct = { ...prod, scannedCode: cleanCode };
+    document.getElementById('p-desc').textContent = prod.maktx;
+    document.getElementById('p-meta').innerHTML = `Cód. Escaneado: <b>${cleanCode}</b> | SAP: <b>${prod.matnr}</b><br>Ref: ${prod.idnlf}`;
+    document.getElementById('p-price').textContent = `${prod.waers} ${parseFloat(prod.pvp).toFixed(2)}`;
+
+    card.style.display = 'block';
+    playBeep('ok');
+  }
+
+  function toggleCamera() {
+    const readerDiv = document.getElementById('reader');
+    const btn = document.getElementById('btn-camera');
+
+    if (cameraActive) {
+      html5QrCode.stop().then(() => {
+        readerDiv.style.display = 'none';
+        btn.textContent = '📷 Activar Cámara';
+        cameraActive = false;
+      });
+      return;
+    }
+
+    readerDiv.style.display = 'block';
+    btn.textContent = '⏹️ Detener Cámara';
+    cameraActive = true;
+
+    html5QrCode = new Html5QrCode("reader");
+    html5QrCode.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 250, height: 120 } },
+      (decodedText) => {
+        if (!currentProduct || currentProduct.scannedCode !== decodedText) {
+          processCode(decodedText);
+        }
+      },
+      () => {}
+    ).catch(() => {
+      alert("No se pudo iniciar la cámara. Ábrelo desde HTTPS (por ejemplo GitHub Pages) y concede permisos de cámara.");
+      readerDiv.style.display = 'none';
+      btn.textContent = '📷 Activar Cámara';
+      cameraActive = false;
+    });
+  }
+
+  function markCorrect() {
+    playBeep('ok');
+    showToast('✅ Precio Correcto verificado', '#10b981');
+    document.getElementById('product-card').style.display = 'none';
+    currentProduct = null;
+    focusInput();
+  }
+
+  function showWrongInput() {
+    playBeep('err');
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    const box = document.getElementById('wrong-price-box');
+    box.style.display = 'block';
+    document.getElementById('physical-price').focus();
+  }
+
+  function saveError() {
+    if (!currentProduct) return;
+    const physPrice = document.getElementById('physical-price').value.trim() || 'No indicado';
+
+    const record = {
+      fecha: new Date().toLocaleString('es-VE'),
+      codigo_escaneado: currentProduct.scannedCode,
+      material_sap: currentProduct.matnr,
+      referencia: currentProduct.idnlf,
+      descripcion: currentProduct.maktx,
+      precio_sistema: currentProduct.pvp,
+      precio_etiqueta: physPrice
+    };
+
+    errorList.unshift(record);
+    localStorage.setItem('audit_errors', JSON.stringify(errorList));
+    renderErrors();
+
+    showToast('🚨 Guardado en lista de errados', '#ef4444');
+    document.getElementById('product-card').style.display = 'none';
+    currentProduct = null;
+    focusInput();
+  }
+
+  function renderErrors() {
+    document.getElementById('err-count').textContent = errorList.length;
+    const listDiv = document.getElementById('error-list');
+    listDiv.innerHTML = errorList.map(item => `
+      <div class="error-item">
+        <strong>${item.codigo_escaneado} - ${item.descripcion}</strong>
+        Sistema: $${item.precio_sistema} | Etiqueta: $${item.precio_etiqueta} <br>
+        <span style="color:var(--muted); font-size:0.75rem;">Ref: ${item.referencia} • ${item.fecha}</span>
+      </div>
+    `).join('');
+  }
+
+  function clearErrors() {
+    if (confirm('¿Seguro que deseas borrar todo el listado de errores guardados?')) {
+      errorList = [];
+      localStorage.removeItem('audit_errors');
+      renderErrors();
+    }
+  }
+
+  function exportCSV() {
+    if (errorList.length === 0) {
+      alert('No hay etiquetas erradas registradas para exportar.');
+      return;
+    }
+
+    const headers = ['Fecha_Hora', 'Codigo_Escaneado', 'Material_SAP', 'Referencia', 'Descripcion', 'Precio_Sistema_USD', 'Precio_Etiqueta_Fisica'];
+    const rows = errorList.map(e => [
+      `"${e.fecha}"`,
+      `"${e.codigo_escaneado}"`,
+      `"${e.material_sap}"`,
+      `"${e.referencia}"`,
+      `"${e.descripcion.replace(/"/g, '""')}"`,
+      e.precio_sistema,
+      `"${e.precio_etiqueta}"`
+    ]);
+
+    const csvContent = "\uFEFF" + [headers.join(';'), ...rows.map(r => r.join(';'))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+
+    const link = document.createElement('a');
+    const fechaArchivo = new Date().toISOString().slice(0, 10);
+    link.href = url;
+    link.download = `Etiquetas_Erradas_${fechaArchivo}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+</script>
+</body>
+</html>
