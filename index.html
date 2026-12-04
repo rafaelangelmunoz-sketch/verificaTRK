@@ -1,316 +1,65 @@
-<!DOCTYPE html>
-<html lang="es">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-  <title>Verificador de Precios - Cámara Nativa</title>
-  <!-- Librería ligera para leer códigos de barras desde fotos -->
-  <script src="https://unpkg.com/@zxing/library@0.20.0/umd/index.min.js"></script>
-  <style>
-    :root {
-      --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8;
-      --primary: #3b82f6; --success: #10b981; --danger: #ef4444; --warning: #f59e0b;
-    }
-    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; padding: 12px; background: var(--bg); color: var(--text); }
-    h1 { font-size: 1.2rem; margin: 0 0 10px 0; text-align: center; color: #38bdf8; }
-    .card {
-      background: var(--card); border-radius: 12px; padding: 14px;
-      margin-bottom: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.3);
-    }
-    .status-bar {
-      display: flex; justify-content: space-between; align-items: center;
-      font-size: 0.85rem; color: var(--muted);
-    }
-    .badge { padding: 4px 8px; border-radius: 6px; font-weight: bold; font-size: 0.8rem; background: #334155; }
-    .badge.ok { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+document.getElementById('xml-file').addEventListener('change', function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
 
-    .btn {
-      width: 100%; padding: 14px; border: none; border-radius: 8px;
-      font-size: 1rem; font-weight: bold; cursor: pointer;
-      display: flex; align-items: center; justify-content: center; gap: 8px;
-    }
-    .btn:active { opacity: 0.85; }
-    .btn-primary { background: var(--primary); color: white; font-size: 1.1rem; }
-    .btn-outline { background: transparent; border: 1px solid var(--primary); color: var(--primary); padding: 10px; }
-    .btn-success { background: var(--success); color: #064e3b; font-size: 1.1rem; padding: 16px; }
-    .btn-danger { background: var(--danger); color: white; font-size: 1.1rem; padding: 16px; }
-    .btn-warning { background: var(--warning); color: #451a03; }
+  const reader = new FileReader();
+  reader.onload = function(event) {
+    const rawText = event.target.result || '';
+    const parser = new DOMParser();
+    let xmlDoc = parser.parseFromString(rawText, "text/xml");
+    let items = xmlDoc.getElementsByTagName("item");
 
-    .scanner-input-group { display: flex; gap: 8px; margin-top: 10px; }
-    .scanner-input-group input {
-      flex: 1; padding: 12px; border-radius: 8px; border: 1px solid #475569;
-      background: #0f172a; color: white; font-size: 1.1rem; font-weight: bold;
-    }
-    .scanner-input-group button { width: auto; padding: 0 18px; }
-
-    #preview-img {
-      max-width: 100%; max-height: 160px; display: none; margin: 10px auto 0;
-      border-radius: 8px; border: 1px solid #475569;
+    // Respaldo si el XML tiene caracteres especiales o falla el parseo XML estricto
+    if (!items || items.length === 0 || xmlDoc.getElementsByTagName("parsererror").length > 0) {
+      const cleanedText = rawText.replace(/&(?!amp;|lt;|gt;|quot;|apos;)/g, '&amp;');
+      xmlDoc = parser.parseFromString(cleanedText, "text/xml");
+      items = xmlDoc.getElementsByTagName("item");
     }
 
-    #product-card { display: none; border: 2px solid #38bdf8; }
-    .prod-title { font-size: 1.15rem; font-weight: bold; margin-bottom: 6px; }
-    .prod-meta { font-size: 0.85rem; color: var(--muted); margin-bottom: 12px; line-height: 1.4; }
-    .price-box {
-      background: #0f172a; padding: 16px; border-radius: 10px;
-      text-align: center; margin-bottom: 14px; border: 1px solid #334155;
-    }
-    .price-label { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; }
-    .price-value { font-size: 2.6rem; font-weight: 900; color: #38bdf8; }
-
-    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-    #wrong-price-box { display: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid #334155; }
-    #wrong-price-box input {
-      width: 100%; padding: 12px; border-radius: 8px; border: 1px solid var(--danger);
-      background: #0f172a; color: white; font-size: 1.1rem; margin-bottom: 8px;
-    }
-
-    .error-list { max-height: 220px; overflow-y: auto; margin-top: 10px; }
-    .error-item {
-      background: #0f172a; padding: 10px; border-radius: 8px; margin-bottom: 8px;
-      border-left: 4px solid var(--danger); font-size: 0.85rem;
-    }
-    .error-item strong { color: #fca5a5; display: block; }
-
-    #toast {
-      position: fixed; top: 20px; left: 50%; transform: translateX(-50%);
-      padding: 14px 24px; border-radius: 50px; font-weight: bold;
-      z-index: 9999; display: none; box-shadow: 0 10px 25px rgba(0,0,0,0.5);
-      font-size: 0.95rem; text-align: center; width: 90%; max-width: 400px;
-    }
-  </style>
-</head>
-<body>
-
-  <div id="toast"></div>
-  <h1>🔍 Verificador de Etiquetas</h1>
-
-  <!-- 1. Carga XML -->
-  <div class="card">
-    <div class="status-bar">
-      <span>Catálogo XML: <strong id="db-count">0 registros</strong></span>
-      <span id="db-status" class="badge">Sin cargar</span>
-    </div>
-    <div style="margin-top: 10px;">
-      <button type="button" class="btn btn-outline" onclick="document.getElementById('xml-file').click()">
-        📂 Cargar archivo UNIV_TD2041.xml
-      </button>
-      <input type="file" id="xml-file" accept=".xml,text/xml,application/xml,*/*" style="display:none;">
-    </div>
-  </div>
-
-  <!-- 2. Escáner con Cámara Nativa del Celular + Teclado/Láser -->
-  <div class="card">
-    <button type="button" class="btn btn-primary" onclick="document.getElementById('cam-capture').click()">
-      📷 Tomar Foto al Código de Barras
-    </button>
-    <!-- Abre la app de cámara nativa de Android directamente -->
-    <input type="file" id="cam-capture" accept="image/*" capture="environment" style="display:none;">
-    <img id="preview-img" alt="Vista previa">
-
-    <div class="scanner-input-group">
-      <input type="text" id="barcode-input" placeholder="O escribe / dispara código..." inputmode="numeric">
-      <button type="button" class="btn btn-primary" onclick="manualSearch()">Buscar</button>
-    </div>
-  </div>
-
-  <!-- 3. Resultado -->
-  <div id="product-card" class="card">
-    <div class="prod-title" id="p-desc">Producto</div>
-    <div class="prod-meta" id="p-meta">Cód: 0000</div>
-
-    <div class="price-box">
-      <div class="price-label">Precio Oficial en Sistema</div>
-      <div class="price-value" id="p-price">$0.00</div>
-    </div>
-
-    <div class="action-grid">
-      <button type="button" class="btn btn-success" onclick="markCorrect()">✅ CORRECTO</button>
-      <button type="button" class="btn btn-danger" onclick="showWrongInput()">❌ ERRADO</button>
-    </div>
-
-    <div id="wrong-price-box">
-      <label style="font-size: 0.85rem; color: #fca5a5; display:block; margin-bottom:4px;">
-        ¿Qué precio dice la etiqueta física? (Opcional)
-      </label>
-      <input type="number" step="0.01" id="physical-price" placeholder="Ej: 3.00">
-      <button type="button" class="btn btn-danger" onclick="saveError()">💾 Guardar en Lista de Errados</button>
-    </div>
-  </div>
-
-  <!-- 4. Reporte -->
-  <div class="card">
-    <div class="status-bar" style="margin-bottom: 10px;">
-      <span>Etiquetas Erradas: <strong id="err-count" style="color: #f87171;">0</strong></span>
-      <button type="button" onclick="clearErrors()" style="background:none; border:none; color:var(--muted); text-decoration:underline; cursor:pointer;">Limpiar</button>
-    </div>
-    <button type="button" class="btn btn-warning" onclick="exportCSV()">📥 Descargar Errados (.CSV)</button>
-    <div class="error-list" id="error-list"></div>
-  </div>
-
-<script>
-  let catalog = {};
-  let currentProduct = null;
-  let errorList = JSON.parse(localStorage.getItem('audit_errors') || '[]');
-
-  window.onload = () => {
-    const savedCatalog = localStorage.getItem('audit_catalog');
-    if (savedCatalog) {
-      catalog = JSON.parse(savedCatalog);
-      const uniqueIds = new Set(Object.values(catalog).map(p => `${p.matnr}|${p.ean11}|${p.pvp}`));
-      updateDbStatus(uniqueIds.size);
-    }
-    renderErrors();
-  };
-
-  function showToast(msg, color) {
-    const t = document.getElementById('toast');
-    t.textContent = msg;
-    t.style.background = color;
-    t.style.color = '#fff';
-    t.style.display = 'block';
-    setTimeout(() => { t.style.display = 'none'; }, 2800);
-  }
-
-  // 1. Cargar XML
-  document.getElementById('xml-file').addEventListener('change', function(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = function(event) {
-      const parser = new DOMParser();
-      const xmlDoc = parser.parseFromString(event.target.result, "text/xml");
-      const items = xmlDoc.getElementsByTagName("item");
-
-      catalog = {};
-      let uniqueRows = new Set();
-
-      for (let i = 0; i < items.length; i++) {
-        const getVal = (tag) => items[i].getElementsByTagName(tag)[0]?.textContent.trim() || '';
-        const matnr = getVal('MATNR');
-        const matnrShort = matnr.replace(/^0+/, '');
-        const ean11 = getVal('EAN11');
-        const maktx = getVal('MAKTX');
-        const idnlf = getVal('IDNLF');
-        const pvp = getVal('PVP');
-        const waers = getVal('WAERS');
-
-        const prodObj = { matnr: matnrShort, ean11, maktx, idnlf, pvp, waers };
-        if (ean11) catalog[ean11] = prodObj;
-        if (matnr) catalog[matnr] = prodObj;
-        if (matnrShort) catalog[matnrShort] = prodObj;
-        uniqueRows.add(`${matnrShort}|${ean11}|${pvp}`);
-      }
-
-      try { localStorage.setItem('audit_catalog', JSON.stringify(catalog)); } catch (err) {}
-      updateDbStatus(uniqueRows.size);
-      showToast(`✅ Catálogo cargado: ${uniqueRows.size} registros`, '#10b981');
+    if (!items || items.length === 0) {
+      showToast('⚠️ El archivo no contiene etiquetas <item> válidas.', '#ef4444');
       e.target.value = '';
-    };
-    reader.readAsText(file, "UTF-8");
-  });
-
-  function updateDbStatus(count) {
-    document.getElementById('db-count').textContent = `${count} registros`;
-    const badge = document.getElementById('db-status');
-    if (count > 0) { badge.textContent = 'Listo'; badge.className = 'badge ok'; }
-  }
-
-  // 2. Procesar foto tomada con la cámara nativa
-  document.getElementById('cam-capture').addEventListener('change', async function(e) {
-    const file = e.target.files[0];
-    if (!file) return;
-
-    showToast('⏳ Leyendo código de barras...', '#3b82f6');
-    const img = document.getElementById('preview-img');
-    const imgUrl = URL.createObjectURL(file);
-    img.src = imgUrl;
-    img.style.display = 'block';
-
-    img.onload = async () => {
-      let detectedCode = null;
-
-      // Intento 1: BarcodeDetector nativo de Chrome Android
-      if ('BarcodeDetector' in window) {
-        try {
-          const detector = new BarcodeDetector();
-          const codes = await detector.detect(img);
-          if (codes.length > 0) detectedCode = codes[0].rawValue;
-        } catch (err) {}
-      }
-
-      // Intento 2: ZXing desde imagen si BarcodeDetector no lo leyó
-      if (!detectedCode && typeof ZXing !== 'undefined') {
-        try {
-          const codeReader = new ZXing.BrowserMultiFormatReader();
-          const result = await codeReader.decodeFromImageElement(img);
-          if (result) detectedCode = result.getText();
-        } catch (err) {}
-      }
-
-      if (detectedCode) {
-        document.getElementById('barcode-input').value = detectedCode;
-        processCode(detectedCode);
-      } else {
-        showToast('⚠️ No se leyó el código. Acerca más la cámara o escríbelo.', '#ef4444');
-      }
-      e.target.value = '';
-    };
-  });
-
-  // 3. Búsqueda
-  document.getElementById('barcode-input').addEventListener('keypress', function(e) {
-    if (e.key === 'Enter') { e.preventDefault(); manualSearch(); }
-  });
-
-  function manualSearch() {
-    const code = document.getElementById('barcode-input').value.trim();
-    if (code) processCode(code);
-  }
-
-  function processCode(rawCode) {
-    const cleanCode = rawCode.trim();
-    const noZerosCode = cleanCode.replace(/^0+/, '');
-    const prod = catalog[cleanCode] || catalog[noZerosCode];
-    const card = document.getElementById('product-card');
-    document.getElementById('wrong-price-box').style.display = 'none';
-    document.getElementById('physical-price').value = '';
-
-    if (!prod) {
-      showToast(`⚠️ Código NO encontrado: ${cleanCode}`, '#ef4444');
-      card.style.display = 'none';
       return;
     }
 
-    currentProduct = { ...prod, scannedCode: cleanCode };
-    document.getElementById('p-desc').textContent = prod.maktx;
-    document.getElementById('p-meta').innerHTML = `Cód: <b>${cleanCode}</b> | SAP: <b>${prod.matnr}</b><br>Ref: ${prod.idnlf}`;
-    document.getElementById('p-price').textContent = `${prod.waers} ${parseFloat(prod.pvp).toFixed(2)}`;
-    card.style.display = 'block';
-  }
+    catalog = {};
+    let uniqueRows = new Set();
 
-  function markCorrect() {
-    showToast('✅ Precio Correcto', '#10b981');
-    document.getElementById('product-card').style.display = 'none';
-    document.getElementById('preview-img').style.display = 'none';
-    document.getElementById('barcode-input').value = '';
-    currentProduct = null;
-  }
+    for (let i = 0; i < items.length; i++) {
+      const getVal = (tag) => items[i].getElementsByTagName(tag)[0]?.textContent.trim() || '';
 
-  function showWrongInput() {
-    document.getElementById('wrong-price-box').style.display = 'block';
-    document.getElementById('physical-price').focus();
-  }
+      const matnr = getVal('MATNR');
+      const matnrShort = matnr.replace(/^0+/, '');
+      const ean11 = getVal('EAN11');
+      const maktx = getVal('MAKTX');
+      const idnlf = getVal('IDNLF');
+      const pvp = getVal('PVP');
+      const waers = getVal('WAERS') || '$';
 
-  function saveError() {
-    if (!currentProduct) return;
-    const physPrice = document.getElementById('physical-price').value.trim() || 'No indicado';
-    errorList.unshift({
-      fecha: new Date().toLocaleString('es-VE'),
-      codigo_escaneado: currentProduct.scannedCode,
-      material_sap: currentProduct.matnr,
-      referencia: currentProduct.idnlf,
-      descripcion: currentProduct.maktx,
-      precio_sistema:
+      const prodObj = { matnr: matnrShort, ean11, maktx, idnlf, pvp, waers };
+
+      if (ean11) catalog[ean11] = prodObj;
+      if (matnr) catalog[matnr] = prodObj;
+      if (matnrShort) catalog[matnrShort] = prodObj;
+
+      uniqueRows.add(`${matnrShort}|${ean11}|${pvp}`);
+    }
+
+    try {
+      localStorage.setItem('audit_catalog', JSON.stringify(catalog));
+    } catch (err) {
+      // Si supera el límite de localStorage en el móvil, sigue funcionando en memoria
+    }
+
+    updateDbStatus(uniqueRows.size);
+    showToast(`✅ Catálogo cargado: ${uniqueRows.size} registros`, '#10b981');
+    e.target.value = '';
+  };
+
+  reader.onerror = function() {
+    showToast('⚠️ No se pudo leer el archivo desde el teléfono.', '#ef4444');
+    e.target.value = '';
+  };
+
+  reader.readAsText(file, "UTF-8");
+});
